@@ -1,23 +1,22 @@
 // Package main generates the integration test's test-certs-site config by
-// fetching Pebble's randomized root CA CN from its management API and writing
-// out a config that pins to that CN.
+// fetching Pebble's root CA certificate from its management API and writing
+// out a config that uses it as the trust anchor.
 //
-// Pebble assigns a fresh `Pebble Root CA <hex>` CN on every startup, and
-// test-certs-site now requires the configured IssuerCN to match the chain
-// it actually receives. This helper bridges those two facts.
+// Pebble generates a fresh root on every startup, and test-certs-site
+// requires the chain it receives to terminate at the configured trust anchor.
+// This helper bridges those two facts.
 package main
 
 import (
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
-	"encoding/pem"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/letsencrypt/test-certs-site/config"
@@ -53,20 +52,28 @@ func run(rootsURL, outputPath string, timeout time.Duration) error {
 		},
 	}
 
-	cn, err := fetchRootCN(client, rootsURL, timeout)
+	root, err := fetchRoot(client, rootsURL, timeout)
 	if err != nil {
-		return fmt.Errorf("fetching pebble root CN: %w", err)
+		return fmt.Errorf("fetching pebble root: %w", err)
 	}
 
-	slog.Info("got pebble root CN", slog.String("cn", cn))
+	// Written alongside the config, which is where test-certs-site mounts it.
+	anchorPath := filepath.Join(filepath.Dir(outputPath), "trust-anchor.pem")
+
+	err = os.WriteFile(anchorPath, root, configFileMode)
+	if err != nil {
+		return fmt.Errorf("writing trust anchor: %w", err)
+	}
+
+	slog.Info("wrote pebble root", slog.String("path", anchorPath))
 
 	cfg := config.Config{
 		ListenAddr: ":5001",
 		DebugAddr:  ":9001",
 		Sites: []config.Site{
 			{
-				IssuerCN: cn,
-				KeyType:  config.KeyTypeP256,
+				TrustAnchor: anchorPath,
+				KeyType:     config.KeyTypeP256,
 				Domains: config.Domains{
 					Valid:   "valid.localhost",
 					Expired: "expired.localhost",
@@ -99,52 +106,39 @@ func run(rootsURL, outputPath string, timeout time.Duration) error {
 	return nil
 }
 
-func fetchRootCN(client *http.Client, url string, timeout time.Duration) (string, error) {
+// fetchRoot returns Pebble's root certificate as PEM, retrying until Pebble is up.
+func fetchRoot(client *http.Client, url string, timeout time.Duration) ([]byte, error) {
 	deadline := time.Now().Add(timeout)
 	var lastErr error
 
 	for time.Now().Before(deadline) {
-		cn, err := tryFetch(client, url)
+		root, err := tryFetch(client, url)
 		if err == nil {
-			return cn, nil
+			return root, nil
 		}
 		lastErr = err
 		slog.Info("pebble not ready, retrying", slog.String("error", err.Error()))
 		time.Sleep(time.Second)
 	}
 
-	return "", fmt.Errorf("timed out after %s: %w", timeout, lastErr)
+	return nil, fmt.Errorf("timed out after %s: %w", timeout, lastErr)
 }
 
-func tryFetch(client *http.Client, url string) (string, error) {
+func tryFetch(client *http.Client, url string) ([]byte, error) {
 	resp, err := client.Get(url) //nolint:noctx // Short-lived helper
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("status %d", resp.StatusCode)
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("reading body: %w", err)
+		return nil, fmt.Errorf("reading body: %w", err)
 	}
 
-	block, _ := pem.Decode(body)
-	if block == nil {
-		return "", fmt.Errorf("no PEM block in response")
-	}
-
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return "", fmt.Errorf("parsing certificate: %w", err)
-	}
-
-	if cert.Subject.CommonName == "" {
-		return "", fmt.Errorf("certificate has empty Subject CN")
-	}
-
-	return cert.Subject.CommonName, nil
+	return body, nil
 }

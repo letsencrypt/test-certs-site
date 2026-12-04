@@ -4,7 +4,7 @@
 
   "sites": [
     {
-      "issuerCN": "minica root ca 5345e6",
+      "trustAnchor": "minica.pem",
       "keyType": "p256",
       "profile": "shortlived",
       "domains": {
@@ -14,7 +14,7 @@
       }
     },
     {
-      "issuerCN": "Interesting Salad Root Greens",
+      "trustAnchor": "interesting-salad-root-greens.pem",
       "keyType": "rsa2048",
       "profile": "tlsserver",
       "domains": {
@@ -24,7 +24,7 @@
       }
     },
     {
-      "issuerCN": "Post-Quantum Salad Root Greens",
+      "trustAnchor": "post-quantum-salad-root-greens.pem",
       "keyType": "mldsa44",
       "profile": "mtc",
       "domains": {
@@ -34,7 +34,7 @@
       }
     },
     {
-      "mtcIssuerCertificate": "issuer.pem",
+      "trustAnchor": "mtc-anchor.pem",
       "keyType": "mldsa44",
       "domains": {
         "valid": "valid.mtc.example.org",

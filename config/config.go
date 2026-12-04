@@ -2,7 +2,9 @@
 package config
 
 import (
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -42,7 +44,7 @@ func Load(cfgPath string) (*Config, error) {
 }
 
 // validate the loaded configuration.
-// This checks domains are unique, key types are valid, and that an issuer is set.
+// This checks domains are unique, key types are valid, and that a trust anchor is set.
 func validate(cfg *Config) error {
 	domains := make(map[string]struct{}, 0)
 	var errs []error
@@ -62,7 +64,9 @@ func validate(cfg *Config) error {
 			domains[d] = struct{}{}
 		}
 
-		errs = append(errs, validateIssuer(i, site)...)
+		if site.TrustAnchor == "" {
+			errs = append(errs, fmt.Errorf("site %d missing trust anchor", i))
+		}
 	}
 
 	if cfg.ACME.Directory == "" {
@@ -74,29 +78,6 @@ func validate(cfg *Config) error {
 	}
 
 	return errors.Join(errs...)
-}
-
-// validateIssuer checks that the site identifies its issuer either by CN (and
-// optionally O), or by MTCIssuerCertificate, but not both.
-func validateIssuer(i int, site Site) []error {
-	var errs []error
-
-	switch {
-	case site.MTCIssuerCertificate == "" && site.IssuerCN == "":
-		errs = append(errs, fmt.Errorf("site %d missing issuer CN or MTC issuer certificate", i))
-	case site.MTCIssuerCertificate == "":
-		// Identified by CN. IssuerO is optional.
-	default:
-		if site.IssuerCN != "" {
-			errs = append(errs, fmt.Errorf("site %d has both issuer CN and MTC issuer certificate", i))
-		}
-
-		if site.IssuerO != "" {
-			errs = append(errs, fmt.Errorf("site %d has both issuer O and MTC issuer certificate", i))
-		}
-	}
-
-	return errs
 }
 
 // Config is the structure of the JSON configuration file.
@@ -136,19 +117,10 @@ type Config struct {
 
 // Site configures a particular site.
 type Site struct {
-	// IssuerCN that the certificate chain must end in.
-	// Exactly one of IssuerCN or MTCIssuerCertificate must be set.
-	IssuerCN string
-
-	// IssuerO that the certificate chain must end in. Optional.
-	// If set, the topmost certificate's Issuer Organization must contain
-	// this value in addition to matching IssuerCN.
-	IssuerO string
-
-	// MTCIssuerCertificate is the path to the PEM certificate of the merkle tree
-	// CA expected to issue the certificate. Must be set if issuing a merkle
-	// tree certificate. Mutually exclusive with IssuerCN and IssuerO.
-	MTCIssuerCertificate string
+	// TrustAnchor is the path to the PEM certificate that the chain terminates
+	// at. For a standard PKI, this is the root certificate. For Merkle Tree
+	// PKI, this is the X.509 representation of the MTCA.
+	TrustAnchor string
 
 	// KeyType to use for this site. Should be "p256" or "rsa2048".
 	KeyType string
@@ -159,6 +131,26 @@ type Site struct {
 
 	// Domain names to use.
 	Domains Domains
+}
+
+// LoadTrustAnchor reads and parses the certificate at TrustAnchor.
+func (s Site) LoadTrustAnchor() (*x509.Certificate, error) {
+	contents, err := os.ReadFile(s.TrustAnchor)
+	if err != nil {
+		return nil, fmt.Errorf("reading trust anchor: %w", err)
+	}
+
+	block, _ := pem.Decode(contents)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, fmt.Errorf("trust anchor %s: no PEM certificate found", s.TrustAnchor)
+	}
+
+	anchor, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parsing trust anchor %s: %w", s.TrustAnchor, err)
+	}
+
+	return anchor, nil
 }
 
 // Domains that this demo site will serve.
