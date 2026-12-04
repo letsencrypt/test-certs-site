@@ -5,7 +5,7 @@
 This test website, {{ .Domain }}, is intended for
 testing compatibility with Let's Encrypt certificates.
 
-It is using a certificate issued by {{ .Info.IssuerCN }}.
+It is using a certificate issued by {{ .Info.Issuer }}.
 
 The certificate is {{ .Info.State }}.
 

@@ -7,7 +7,9 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	mathrand "math/rand/v2"
 	"net/http"
@@ -142,6 +144,12 @@ func checkRegistration(ctx context.Context, user *legoUser, client *lego.Client,
 
 // New sets up the ACME client, registering it with the ACME server if one isn't present.
 func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedule *scheduler.Schedule, manager *certs.CertManager) error {
+	// Load trust anchors so that we validate before performing CA operations.
+	trustAnchors, err := loadTrustAnchors(cfg.Sites)
+	if err != nil {
+		return err
+	}
+
 	var user legoUser
 
 	client, err := setupLego(ctx, cfg, store, user)
@@ -165,7 +173,7 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 		revokeDelay = 25 * time.Hour //nolint:mnd
 	}
 
-	for _, site := range cfg.Sites {
+	for idx, site := range cfg.Sites {
 		for domain, c := range map[string]checker{
 			site.Domains.Valid: &valid{
 				ari:    client.Certificate,
@@ -182,11 +190,10 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 			i := issuer{
 				checker: c,
 
-				domain:   domain,
-				issuerCN: site.IssuerCN,
-				issuerO:  site.IssuerO,
-				keyType:  site.KeyType,
-				profile:  site.Profile,
+				domain:      domain,
+				keyType:     site.KeyType,
+				profile:     site.Profile,
+				trustAnchor: trustAnchors[idx],
 
 				client:   client,
 				logger:   slog.With(slog.String("domain", domain)),
@@ -202,4 +209,21 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 	}
 
 	return client.Challenge.SetTLSALPN01Provider(manager)
+}
+
+// loadTrustAnchors loads the trust anchor of each site, in order.
+func loadTrustAnchors(sites []config.Site) ([]*x509.Certificate, error) {
+	anchors := make([]*x509.Certificate, len(sites))
+
+	var errs []error
+	for idx, site := range sites {
+		anchor, err := site.LoadTrustAnchor()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("site %d: %w", idx, err))
+		}
+
+		anchors[idx] = anchor
+	}
+
+	return anchors, errors.Join(errs...)
 }

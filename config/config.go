@@ -2,7 +2,9 @@
 package config
 
 import (
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -42,7 +44,7 @@ func Load(cfgPath string) (*Config, error) {
 }
 
 // validate the loaded configuration.
-// This checks domains are unique, key types are valid, and that an issuer CN is set.
+// This checks domains are unique, key types are valid, and that a trust anchor is set.
 func validate(cfg *Config) error {
 	domains := make(map[string]struct{}, 0)
 	var errs []error
@@ -62,8 +64,8 @@ func validate(cfg *Config) error {
 			domains[d] = struct{}{}
 		}
 
-		if site.IssuerCN == "" {
-			errs = append(errs, fmt.Errorf("site %d missing issuer CN", i))
+		if site.TrustAnchor == "" {
+			errs = append(errs, fmt.Errorf("site %d missing trust anchor", i))
 		}
 	}
 
@@ -115,13 +117,10 @@ type Config struct {
 
 // Site configures a particular site.
 type Site struct {
-	// IssuerCN that the certificate chain must end in.
-	IssuerCN string
-
-	// IssuerO that the certificate chain must end in. Optional.
-	// If set, the topmost certificate's Issuer Organization must contain
-	// this value in addition to matching IssuerCN.
-	IssuerO string
+	// TrustAnchor is the path to the PEM certificate that the chain terminates
+	// at. For a standard PKI, this is the root certificate. For Merkle Tree
+	// PKI, this is the X.509 representation of the MTCA.
+	TrustAnchor string
 
 	// KeyType to use for this site. Should be "p256" or "rsa2048".
 	KeyType string
@@ -132,6 +131,26 @@ type Site struct {
 
 	// Domain names to use.
 	Domains Domains
+}
+
+// LoadTrustAnchor reads and parses the certificate at TrustAnchor.
+func (s Site) LoadTrustAnchor() (*x509.Certificate, error) {
+	contents, err := os.ReadFile(s.TrustAnchor)
+	if err != nil {
+		return nil, fmt.Errorf("reading trust anchor: %w", err)
+	}
+
+	block, _ := pem.Decode(contents)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return nil, fmt.Errorf("trust anchor %s: no PEM certificate found", s.TrustAnchor)
+	}
+
+	anchor, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, fmt.Errorf("parsing trust anchor %s: %w", s.TrustAnchor, err)
+	}
+
+	return anchor, nil
 }
 
 // Domains that this demo site will serve.
