@@ -222,7 +222,7 @@ func verifyMTC(chain []*x509.Certificate, anchor *x509.Certificate, domain strin
 	return mtx509.VerifyStandalone(chain[0].Raw, anchor)
 }
 
-// verifyX509 checks that chain, followed by anchor, is a valid path for domain.
+// verifyX509 checks that chain is a valid path to the anchor.
 func verifyX509(chain []*x509.Certificate, anchor *x509.Certificate, domain string) error {
 	roots := x509.NewCertPool()
 	roots.AddCert(anchor)

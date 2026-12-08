@@ -9,7 +9,6 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
-	"fmt"
 	"log/slog"
 	mathrand "math/rand/v2"
 	"net/http"
@@ -173,7 +172,7 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 		revokeDelay = 25 * time.Hour //nolint:mnd
 	}
 
-	for idx, site := range cfg.Sites {
+	for _, site := range cfg.Sites {
 		for domain, c := range map[string]checker{
 			site.Domains.Valid: &valid{
 				ari:    client.Certificate,
@@ -193,7 +192,7 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 				domain:      domain,
 				keyType:     site.KeyType,
 				profile:     site.Profile,
-				trustAnchor: trustAnchors[idx],
+				trustAnchor: trustAnchors[site.TrustAnchor],
 
 				client:   client,
 				logger:   slog.With(slog.String("domain", domain)),
@@ -211,18 +210,24 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 	return client.Challenge.SetTLSALPN01Provider(manager)
 }
 
-// loadTrustAnchors loads the trust anchor of each site, in order.
-func loadTrustAnchors(sites []config.Site) ([]*x509.Certificate, error) {
-	anchors := make([]*x509.Certificate, len(sites))
+// loadTrustAnchors loads the trust anchor of each site, keyed by its path.
+func loadTrustAnchors(sites []config.Site) (map[string]*x509.Certificate, error) {
+	anchors := make(map[string]*x509.Certificate, len(sites))
 
 	var errs []error
-	for idx, site := range sites {
-		anchor, err := site.LoadTrustAnchor()
-		if err != nil {
-			errs = append(errs, fmt.Errorf("site %d: %w", idx, err))
+	for _, site := range sites {
+		if _, ok := anchors[site.TrustAnchor]; ok {
+			continue
 		}
 
-		anchors[idx] = anchor
+		anchor, err := site.LoadTrustAnchor()
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		anchors[site.TrustAnchor] = anchor
 	}
 
 	return anchors, errors.Join(errs...)
