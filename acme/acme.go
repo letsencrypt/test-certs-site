@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	mathrand "math/rand/v2"
@@ -142,6 +143,12 @@ func checkRegistration(ctx context.Context, user *legoUser, client *lego.Client,
 
 // New sets up the ACME client, registering it with the ACME server if one isn't present.
 func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedule *scheduler.Schedule, manager *certs.CertManager) error {
+	// Load trust anchors so that we validate before performing CA operations.
+	trustAnchors, err := loadTrustAnchors(cfg.Sites)
+	if err != nil {
+		return err
+	}
+
 	var user legoUser
 
 	client, err := setupLego(ctx, cfg, store, user)
@@ -182,11 +189,10 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 			i := issuer{
 				checker: c,
 
-				domain:   domain,
-				issuerCN: site.IssuerCN,
-				issuerO:  site.IssuerO,
-				keyType:  site.KeyType,
-				profile:  site.Profile,
+				domain:      domain,
+				keyType:     site.KeyType,
+				profile:     site.Profile,
+				trustAnchor: trustAnchors[site.TrustAnchor],
 
 				client:   client,
 				logger:   slog.With(slog.String("domain", domain)),
@@ -202,4 +208,27 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 	}
 
 	return client.Challenge.SetTLSALPN01Provider(manager)
+}
+
+// loadTrustAnchors loads the trust anchor of each site, keyed by its path.
+func loadTrustAnchors(sites []config.Site) (map[string]*x509.Certificate, error) {
+	anchors := make(map[string]*x509.Certificate, len(sites))
+
+	var errs []error
+	for _, site := range sites {
+		if _, ok := anchors[site.TrustAnchor]; ok {
+			continue
+		}
+
+		anchor, err := site.LoadTrustAnchor()
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		anchors[site.TrustAnchor] = anchor
+	}
+
+	return anchors, errors.Join(errs...)
 }

@@ -9,7 +9,7 @@
       }
     },
     {
-      "issuerCN": "root",
+      "trustAnchor": "root.pem",
       "domains": {
         "valid": "valid.salad",
         "expired": "expired.salad",

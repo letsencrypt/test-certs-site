@@ -1,18 +1,21 @@
 package acme
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"slices"
 	"time"
 
+	"github.com/go-acme/lego/v5/certcrypto"
 	"github.com/go-acme/lego/v5/certificate"
 	"github.com/go-acme/lego/v5/lego"
 
+	"github.com/letsencrypt/boulder/trees/mtx509"
+	"github.com/letsencrypt/boulder/trees/proof"
 	"github.com/letsencrypt/test-certs-site/certs"
 	"github.com/letsencrypt/test-certs-site/scheduler"
 	"github.com/letsencrypt/test-certs-site/storage"
@@ -21,11 +24,12 @@ import (
 type issuer struct {
 	checker
 
-	domain   string
-	issuerCN string
-	issuerO  string
-	keyType  string
-	profile  string
+	domain  string
+	keyType string
+	profile string
+
+	// trustAnchor is the certificate the served chain must terminate at.
+	trustAnchor *x509.Certificate
 
 	client   *lego.Client
 	logger   *slog.Logger
@@ -81,13 +85,9 @@ func (i *issuer) issue(ctx context.Context) (time.Time, error) {
 		}
 	}
 
-	if len(next.Certificate) <= 1 {
-		return time.Time{}, fmt.Errorf("no issuer certificate: chain length %d", len(next.Certificate))
-	}
-
-	issuerCert, err := x509.ParseCertificate(next.Certificate[1])
+	issuerCert, err := i.leafIssuer(next)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("parsing issuer certificate: %w", err)
+		return time.Time{}, err
 	}
 
 	readyTime, err := i.checkReady(ctx, next.Leaf, issuerCert)
@@ -126,23 +126,20 @@ func (i *issuer) issueNext(ctx context.Context) (tls.Certificate, error) {
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("could not store next key: %w", err)
 	}
+
 	resp, err := i.client.Certificate.Obtain(ctx, certificate.ObtainRequest{
 		Profile:        i.profile,
 		Domains:        []string{i.domain},
 		Bundle:         true,
 		PrivateKey:     key,
-		PreferredChain: i.issuerCN,
+		PreferredChain: i.trustAnchor.Subject.CommonName,
 	})
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("could not obtain certificate: %w", err)
 	}
 
-	// Lego silently falls back to the CA's default chain when no alternate
-	// chain matches PreferredChain, and PreferredChain only matches Issuer
-	// CN. We must never serve the wrong chain on this site, so reject the
-	// certificate if the chain doesn't end at the expected issuer (matched
-	// on both CN and, if configured, Organization).
-	err = verifyIssuerChain(resp.Certificate, i.issuerCN, i.issuerO)
+	// Verify that we've received the chain we expect.
+	err = verifyTrustAnchor(resp.Certificate, i.trustAnchor, i.domain)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("could not verify issuer chain: %w", err)
 	}
@@ -178,47 +175,78 @@ func (i *issuer) takeNext() error {
 	return i.manager.LoadCertificate(i.domain)
 }
 
-// verifyIssuerChain checks that the topmost certificate in the PEM bundle is
-// issued by issuerCN, and (if non-empty) by issuerO. The bundle returned by
-// Lego does not contain the root, so the top certificate is typically the
-// intermediate, and its Issuer fields name the root.
-func verifyIssuerChain(bundle []byte, issuerCN, issuerO string) error {
-	var top *x509.Certificate
+// leafIssuer returns the certificate that issued the leaf of cert: the next
+// certificate in the chain, or the trust anchor if the leaf is served alone.
+func (i *issuer) leafIssuer(cert tls.Certificate) (*x509.Certificate, error) {
+	if len(cert.Certificate) <= 1 {
+		return i.trustAnchor, nil
+	}
 
-	rest := bundle
-	for {
-		var block *pem.Block
+	issuerCert, err := x509.ParseCertificate(cert.Certificate[1])
+	if err != nil {
+		return nil, fmt.Errorf("parsing issuer certificate: %w", err)
+	}
 
-		block, rest = pem.Decode(rest)
-		if block == nil {
-			break
+	return issuerCert, nil
+}
+
+// verifyTrustAnchor checks that the PEM bundle is a valid chain for domain
+// that terminates at anchor.
+func verifyTrustAnchor(bundle []byte, anchor *x509.Certificate, domain string) error {
+	chain, err := certcrypto.ParsePEMBundle(bundle)
+	if err != nil {
+		return fmt.Errorf("parsing chain: %w", err)
+	}
+
+	if bytes.Equal(chain[0].RawSignatureAlgorithm, proof.SigAlgEncoded()) {
+		return verifyMTC(chain, anchor, domain)
+	}
+
+	return verifyX509(chain, anchor, domain)
+}
+
+// verifyMTC checks that chain is a lone standalone merkle tree certificate for
+// domain, issued by anchor.
+//
+// NOTE: this is temporary until Go grows support for validating MTCs.
+func verifyMTC(chain []*x509.Certificate, anchor *x509.Certificate, domain string) error {
+	if len(chain) > 1 {
+		return fmt.Errorf("merkle tree certificate served with %d issuer certificates", len(chain)-1)
+	}
+
+	err := chain[0].VerifyHostname(domain)
+	if err != nil {
+		return err
+	}
+
+	return mtx509.VerifyStandalone(chain[0].Raw, anchor)
+}
+
+// verifyX509 checks that chain is a valid path to the anchor.
+func verifyX509(chain []*x509.Certificate, anchor *x509.Certificate, domain string) error {
+	roots := x509.NewCertPool()
+	roots.AddCert(anchor)
+
+	intermediates := x509.NewCertPool()
+	for _, cert := range chain[1:] {
+		intermediates.AddCert(cert)
+	}
+
+	paths, err := chain[0].Verify(x509.VerifyOptions{
+		Roots:         roots,
+		Intermediates: intermediates,
+		DNSName:       domain,
+	})
+	if err != nil {
+		return err
+	}
+
+	want := slices.Concat(chain, []*x509.Certificate{anchor})
+	for _, path := range paths {
+		if slices.EqualFunc(path, want, (*x509.Certificate).Equal) {
+			return nil
 		}
-
-		if block.Type != "CERTIFICATE" {
-			continue
-		}
-
-		cert, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			return fmt.Errorf("parsing certificate in chain: %w", err)
-		}
-
-		top = cert
 	}
 
-	if top == nil {
-		return fmt.Errorf("no certificates found in chain")
-	}
-
-	if top.Issuer.CommonName != issuerCN {
-		return fmt.Errorf("chain does not end at expected issuer CN %q: top certificate issued by CN %q",
-			issuerCN, top.Issuer.CommonName)
-	}
-
-	if issuerO != "" && !slices.Contains(top.Issuer.Organization, issuerO) {
-		return fmt.Errorf("chain does not end at expected issuer O %q: top certificate issued by O %v",
-			issuerO, top.Issuer.Organization)
-	}
-
-	return nil
+	return fmt.Errorf("served chain of %d certificates is not the path to trust anchor %q", len(chain), anchor.Subject)
 }

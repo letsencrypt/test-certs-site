@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/x509"
 	_ "embed"
 	"fmt"
 	"html/template"
@@ -13,6 +14,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/letsencrypt/boulder/trees/mtx509"
 	"github.com/letsencrypt/test-certs-site/config"
 )
 
@@ -29,25 +31,28 @@ type handler struct {
 }
 
 type info struct {
-	IssuerCN string
-	State    string
+	// Issuer is a human-readable name for the site's trust anchor.
+	Issuer string
+	State  string
 }
 
 func newHandler(cfg *config.Config, registry prometheus.Registerer) (http.HandlerFunc, error) {
 	domains := make(map[string]info)
 
 	for _, site := range cfg.Sites {
-		domains[site.Domains.Valid] = info{
-			IssuerCN: site.IssuerCN,
-			State:    "valid",
+		anchor, err := site.LoadTrustAnchor()
+		if err != nil {
+			return nil, err
 		}
-		domains[site.Domains.Revoked] = info{
-			IssuerCN: site.IssuerCN,
-			State:    "revoked",
-		}
-		domains[site.Domains.Expired] = info{
-			IssuerCN: site.IssuerCN,
-			State:    "expired",
+
+		issuer := issuerName(anchor)
+
+		for domain, state := range map[string]string{
+			site.Domains.Valid:   "valid",
+			site.Domains.Revoked: "revoked",
+			site.Domains.Expired: "expired",
+		} {
+			domains[domain] = info{Issuer: issuer, State: state}
 		}
 	}
 
@@ -74,6 +79,21 @@ func newHandler(cfg *config.Config, registry prometheus.Registerer) (http.Handle
 		textTemplate: text,
 		domains:      domains,
 	}), nil
+}
+
+// issuerName returns a human-readable name for a trust anchor.
+func issuerName(anchor *x509.Certificate) string {
+	if anchor.Subject.CommonName != "" {
+		return anchor.Subject.CommonName
+	}
+
+	// A merkle tree CA's subject has no CN, only a trust anchor ID.
+	id, err := mtx509.MTCAID(anchor.Subject)
+	if err == nil {
+		return id.String()
+	}
+
+	return anchor.Subject.String()
 }
 
 func loadTemplate(filename string, defaultTemplate string) (*template.Template, error) {

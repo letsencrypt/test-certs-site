@@ -21,9 +21,9 @@ func TestLoadConfig(t *testing.T) {
 
 		Sites: []config.Site{
 			{
-				IssuerCN: "minica root ca 5345e6",
-				KeyType:  "p256",
-				Profile:  "shortlived",
+				TrustAnchor: "minica.pem",
+				KeyType:     "p256",
+				Profile:     "shortlived",
 				Domains: config.Domains{
 					Valid:   "minica-valid.localhost",
 					Expired: "minica-expired.localhost",
@@ -31,9 +31,9 @@ func TestLoadConfig(t *testing.T) {
 				},
 			},
 			{
-				IssuerCN: "Interesting Salad Root Greens",
-				KeyType:  "rsa2048",
-				Profile:  "tlsserver",
+				TrustAnchor: "interesting-salad-root-greens.pem",
+				KeyType:     "rsa2048",
+				Profile:     "tlsserver",
 				Domains: config.Domains{
 					Valid:   "valid.isrg.example.org",
 					Expired: "expired.isrg.example.org",
@@ -41,13 +41,22 @@ func TestLoadConfig(t *testing.T) {
 				},
 			},
 			{
-				IssuerCN: "Post-Quantum Salad Root Greens",
-				KeyType:  config.KeyTypeMLDSA44,
-				Profile:  "mtc",
+				TrustAnchor: "post-quantum-salad-root-greens.pem",
+				KeyType:     config.KeyTypeMLDSA44,
+				Profile:     "mtc",
 				Domains: config.Domains{
 					Valid:   "valid.pq.example.org",
 					Expired: "expired.pq.example.org",
 					Revoked: "revoked.pq.example.org",
+				},
+			},
+			{
+				TrustAnchor: "mtc-anchor.pem",
+				KeyType:     config.KeyTypeMLDSA44,
+				Domains: config.Domains{
+					Valid:   "valid.mtc.example.org",
+					Expired: "expired.mtc.example.org",
+					Revoked: "revoked.mtc.example.org",
 				},
 			},
 		},
@@ -89,9 +98,8 @@ func TestRoundTrip(t *testing.T) {
 		DebugAddr:  ":9001",
 		Sites: []config.Site{
 			{
-				IssuerCN: "Pebble Root CA abcdef",
-				IssuerO:  "ISRG",
-				KeyType:  config.KeyTypeP256,
+				TrustAnchor: "/config/trust-anchor.pem",
+				KeyType:     config.KeyTypeP256,
 				Domains: config.Domains{
 					Valid:   "valid.localhost",
 					Expired: "expired.localhost",
@@ -140,7 +148,7 @@ func TestInvalidConfig(t *testing.T) {
 	errStr := err.Error()
 
 	for _, expected := range []string{
-		"site 0 missing issuer CN",
+		"site 0 missing trust anchor",
 		"site 0 duplicate domain: duplicate.domain",
 		"site 1 duplicate domain: valid.salad",
 		"site 0 unsupported key type: 3des",

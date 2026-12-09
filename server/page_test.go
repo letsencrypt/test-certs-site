@@ -1,13 +1,23 @@
 package server
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/letsencrypt/boulder/core/reloid"
 	"github.com/letsencrypt/test-certs-site/config"
 )
 
@@ -20,10 +30,12 @@ func TestNewHandler(t *testing.T) {
 		txtURL        = "/?txt"
 	)
 
+	tmp := t.TempDir()
+
 	testCfg := config.Config{
 		Sites: []config.Site{
 			{
-				IssuerCN: "used car sales",
+				TrustAnchor: writeTrustAnchor(t, tmp, pkix.Name{CommonName: "used car sales"}),
 				Domains: config.Domains{
 					Valid:   "valid.test",
 					Expired: expiredDomain,
@@ -38,14 +50,13 @@ func TestNewHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	tmp := t.TempDir()
 	testTextTmpl := tmp + "/template.txt"
 	testHTMLTmpl := tmp + "/template.html"
 
 	customTextTemplate := `
 	Text Template
 	.Domain: {{ .Domain }}
-	.Info.IssuerCN: {{ .Info.IssuerCN }}
+	.Info.Issuer: {{ .Info.Issuer }}
 	.Info.State: {{ .Info.State }}
 	`
 
@@ -57,7 +68,7 @@ func TestNewHandler(t *testing.T) {
 	customHTMLTemplate := `
 	<h1>HTML Template</h1>
 	<p>.Domain: {{ .Domain }}</p>
-	<p>.Info.IssuerCN: {{ .Info.IssuerCN }}</p>
+	<p>.Info.Issuer: {{ .Info.Issuer }}</p>
 	<p>.Info.State: {{ .Info.State }}</p>
 	`
 
@@ -125,7 +136,7 @@ func TestNewHandler(t *testing.T) {
 			bodyHas: []string{
 				"<h1>HTML Template</h1>",
 				"<p>.Domain: expired.test</p>",
-				"<p>.Info.IssuerCN: used car sales</p>",
+				"<p>.Info.Issuer: used car sales</p>",
 			},
 		},
 	}
@@ -153,4 +164,83 @@ func TestNewHandler(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestIssuerName(t *testing.T) {
+	t.Parallel()
+
+	const trustAnchorID = "44363.47.1.99"
+
+	id, err := reloid.FromString(trustAnchorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A merkle tree CA is named only by a trust anchor ID: a RELATIVE-OID
+	// (tag 13).
+	mtcSubject := pkix.Name{
+		ExtraNames: []pkix.AttributeTypeAndValue{{
+			Type:  asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 25, 3},
+			Value: asn1.RawValue{Tag: 13, Bytes: id.Bytes()},
+		}},
+	}
+
+	for _, tc := range []struct {
+		subject pkix.Name
+		want    string
+	}{
+		{pkix.Name{CommonName: "Root YE"}, "Root YE"},
+		{mtcSubject, trustAnchorID},
+		{pkix.Name{Organization: []string{"no CN"}}, "O=no CN"},
+	} {
+		anchor := selfSigned(t, tc.subject)
+
+		got := issuerName(anchor)
+		if got != tc.want {
+			t.Errorf("issuerName(%q) = %q, want %q", anchor.Subject, got, tc.want)
+		}
+	}
+}
+
+// selfSigned returns a self-signed certificate with the given subject.
+func selfSigned(t *testing.T, subject pkix.Name) *x509.Certificate {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      subject,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return cert
+}
+
+// writeTrustAnchor writes a self-signed certificate with the given subject
+// into dir, returning its path.
+func writeTrustAnchor(t *testing.T, dir string, subject pkix.Name) string {
+	t.Helper()
+
+	path := filepath.Join(dir, "trust-anchor.pem")
+	block := &pem.Block{Type: "CERTIFICATE", Bytes: selfSigned(t, subject).Raw}
+
+	err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return path
 }
