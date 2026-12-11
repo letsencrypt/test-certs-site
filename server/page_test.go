@@ -166,6 +166,48 @@ func TestNewHandler(t *testing.T) {
 	}
 }
 
+func TestNewHandlerDisabledRevocationAndExpiration(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+
+	testCfg := config.Config{
+		Sites: []config.Site{
+			{
+				TrustAnchor: writeTrustAnchor(t, tmp, pkix.Name{CommonName: "valid only"}),
+				Domains: config.Domains{
+					Valid:   "valid-only.test",
+					Revoked: "revoked.test",
+					Expired: "expired.test",
+				},
+				MTCDisableRevokedAndExpiredSites: true,
+			},
+		},
+	}
+
+	h, err := newHandler(&testCfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for domain, wantCode := range map[string]int{
+		"valid-only.test": http.StatusOK,
+		"revoked.test":    http.StatusNotFound,
+		"expired.test":    http.StatusNotFound,
+		"":                http.StatusNotFound,
+	} {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?txt", nil)
+		request.TLS = &tls.ConnectionState{ServerName: domain}
+
+		record := httptest.NewRecorder()
+		h.ServeHTTP(record, request)
+
+		if record.Code != wantCode {
+			t.Errorf("domain %q: got %d, want %d", domain, record.Code, wantCode)
+		}
+	}
+}
+
 func TestIssuerName(t *testing.T) {
 	t.Parallel()
 

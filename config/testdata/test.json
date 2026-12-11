@@ -41,6 +41,15 @@
         "expired": "expired.mtc.example.org",
         "revoked": "revoked.mtc.example.org"
       }
+    },
+    {
+      "trustAnchor": "mtc-anchor.pem",
+      "keyType": "mldsa44",
+      "domains": {
+        "valid": "valid-only.mtc.example.org",
+        "revoked": "revoked.mtc.example.org"
+      },
+      "mtcDisableRevocationAndExpirationSites": true
     }
   ],
   "acme": {

@@ -56,12 +56,12 @@ func validate(cfg *Config) error {
 			errs = append(errs, fmt.Errorf("site %d unsupported key type: %s", i, site.KeyType))
 		}
 
-		for _, d := range []string{site.Domains.Valid, site.Domains.Revoked, site.Domains.Expired} {
-			_, seen := domains[d]
+		for _, d := range site.EnabledDomains() {
+			_, seen := domains[d.Name]
 			if seen {
-				errs = append(errs, fmt.Errorf("site %d duplicate domain: %s", i, d))
+				errs = append(errs, fmt.Errorf("site %d duplicate domain: %s", i, d.Name))
 			}
-			domains[d] = struct{}{}
+			domains[d.Name] = struct{}{}
 		}
 
 		if site.TrustAnchor == "" {
@@ -131,6 +131,48 @@ type Site struct {
 
 	// Domain names to use.
 	Domains Domains
+
+	// MTCDisableRevokedAndExpiredSites disables the revoked and expired
+	// sites for this site.
+	//
+	// This MUST NOT be used for any site except a site serving a Merkle Tree
+	// Certificate.
+	MTCDisableRevokedAndExpiredSites bool
+}
+
+// State is the kind of certificate a domain serves.
+type State string
+
+const (
+	// StateValid domains serve a valid certificate.
+	StateValid State = "valid"
+
+	// StateRevoked domains serve a revoked certificate.
+	StateRevoked State = "revoked"
+
+	// StateExpired domains serve an expired certificate.
+	StateExpired State = "expired"
+)
+
+// Domain is a single domain served by a site, with the kind of certificate it serves.
+type Domain struct {
+	Name  string
+	State State
+}
+
+// EnabledDomains returns the domains this site serves: the valid domain, plus
+// the revoked and expired domains unless they are disabled.
+func (s Site) EnabledDomains() []Domain {
+	domains := []Domain{{Name: s.Domains.Valid, State: StateValid}}
+
+	if !s.MTCDisableRevokedAndExpiredSites {
+		domains = append(domains,
+			Domain{Name: s.Domains.Revoked, State: StateRevoked},
+			Domain{Name: s.Domains.Expired, State: StateExpired},
+		)
+	}
+
+	return domains
 }
 
 // LoadTrustAnchor reads and parses the certificate at TrustAnchor.
