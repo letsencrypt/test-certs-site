@@ -7,19 +7,39 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
+
+	"github.com/go-acme/lego/v5/certcrypto"
 )
 
+// Valid key types in configuration.
 const (
-	// KeyTypeP256 is one of the valid key types in configuration.
-	KeyTypeP256 = "p256"
-
-	// KeyTypeRSA2048 is one of the valid key types in configuration.
+	KeyTypeP256    = "p256"
+	KeyTypeP384    = "p384"
 	KeyTypeRSA2048 = "rsa2048"
-
-	// KeyTypeMLDSA44 is one of the valid key types in configuration.
+	KeyTypeRSA3072 = "rsa3072"
+	KeyTypeRSA4096 = "rsa4096"
 	KeyTypeMLDSA44 = "mldsa44"
 )
+
+// LegoKeyTypes maps every valid key type to lego's name for it.
+func LegoKeyTypes() map[string]certcrypto.KeyType {
+	return map[string]certcrypto.KeyType{
+		KeyTypeP256:    certcrypto.EC256,
+		KeyTypeP384:    certcrypto.EC384,
+		KeyTypeRSA2048: certcrypto.RSA2048,
+		KeyTypeRSA3072: certcrypto.RSA3072,
+		KeyTypeRSA4096: certcrypto.RSA4096,
+		KeyTypeMLDSA44: certcrypto.MLDSA44,
+	}
+}
+
+// KeyTypes returns every valid key type, sorted.
+func KeyTypes() []string {
+	return slices.Sorted(maps.Keys(LegoKeyTypes()))
+}
 
 // Load a configuration file from cfgPath.
 func Load(cfgPath string) (*Config, error) {
@@ -33,6 +53,10 @@ func Load(cfgPath string) (*Config, error) {
 	err = json.Unmarshal(cfgBytes, &cfg)
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s: %w", cfgPath, err)
+	}
+
+	if cfg.ACME.KeyType == "" {
+		cfg.ACME.KeyType = KeyTypeMLDSA44
 	}
 
 	err = validate(&cfg)
@@ -49,10 +73,7 @@ func validate(cfg *Config) error {
 	domains := make(map[string]struct{}, 0)
 	var errs []error
 	for i, site := range cfg.Sites {
-		switch site.KeyType {
-		case KeyTypeP256, KeyTypeRSA2048, KeyTypeMLDSA44:
-			// Valid key types
-		default:
+		if !slices.Contains(KeyTypes(), site.KeyType) {
 			errs = append(errs, fmt.Errorf("site %d unsupported key type: %s", i, site.KeyType))
 		}
 
@@ -67,6 +88,10 @@ func validate(cfg *Config) error {
 		if site.TrustAnchor == "" {
 			errs = append(errs, fmt.Errorf("site %d missing trust anchor", i))
 		}
+	}
+
+	if !slices.Contains(KeyTypes(), cfg.ACME.KeyType) {
+		errs = append(errs, fmt.Errorf("acme unsupported key type: %s", cfg.ACME.KeyType))
 	}
 
 	if cfg.ACME.Directory == "" {
@@ -122,7 +147,7 @@ type Site struct {
 	// PKI, this is the X.509 representation of the MTCA.
 	TrustAnchor string
 
-	// KeyType to use for this site. Should be "p256" or "rsa2048".
+	// KeyType to use for this site. One of KeyTypes(), eg "p256" or "rsa2048".
 	KeyType string
 
 	// Profile selects the ACME profile to use for this certificate.
@@ -167,4 +192,8 @@ type ACME struct {
 
 	// TermsOfServicesAgreed should be set after reviewing the CA's TOS.
 	TermsOfServiceAgreed bool
+
+	// KeyType for the ACME account key. One of KeyTypes(). Defaults to "mldsa44".
+	// Changing it rolls over the account's key on next startup, keeping the account.
+	KeyType string
 }

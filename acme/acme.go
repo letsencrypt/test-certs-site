@@ -4,11 +4,9 @@ package acme
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	mathrand "math/rand/v2"
 	"net/http"
@@ -28,7 +26,7 @@ import (
 // legoUser implements lego's registration.User interface.
 type legoUser struct {
 	reg *legoAcme.ExtendedAccount
-	key *ecdsa.PrivateKey
+	key crypto.Signer
 }
 
 func (u *legoUser) GetEmail() string {
@@ -43,45 +41,39 @@ func (u *legoUser) GetPrivateKey() crypto.Signer {
 	return u.key
 }
 
-func setupLego(ctx context.Context, cfg *config.Config, store *storage.Storage, user legoUser) (*lego.Client, error) {
+func setupLego(ctx context.Context, cfg *config.Config, store *storage.Storage) (*lego.Client, error) {
 	// Lego logs through its own slog default, so point it at ours.
 	log.SetDefault(slog.Default())
 
-	// Try to load an existing ACME account
-	accountURI, acctKey, err := store.ReadACME(cfg.ACME.Directory)
-	if err != nil {
-		// No account, need to make a new key
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, err
+	if user := loadAccount(cfg, store); user != nil {
+		client, err := useAccount(ctx, user, cfg, store)
+		if !errors.Is(err, errAccountUnknown) {
+			return client, err
 		}
-		user.key = key
-	} else {
-		user = legoUser{
-			reg: &legoAcme.ExtendedAccount{
-				Location: accountURI,
-			},
-			key: acctKey,
-		}
-		slog.Info("Loaded ACME account", slog.String("directory", cfg.ACME.Directory), slog.String("User", user.reg.Location))
+		// The CA doesn't know about this account, so register a new one.
 	}
 
-	client, err := newClient(&user, cfg.ACME.Directory)
+	return registerNew(ctx, cfg, store)
+}
+
+// errAccountUnknown is returned by useAccount when the CA doesn't know the stored account.
+var errAccountUnknown = errors.New("ACME account unknown to CA")
+
+// useAccount returns a client for a stored account, rolling its key over if it isn't the configured
+// type. It returns errAccountUnknown if the CA doesn't know the account.
+func useAccount(ctx context.Context, user *legoUser, cfg *config.Config, store *storage.Storage) (*lego.Client, error) {
+	client, err := newClient(user, cfg.ACME.Directory, nil)
 	if err != nil {
 		return nil, err
 	}
 
-	if user.reg != nil && !checkRegistration(ctx, &user, client, cfg) {
-		// We have an account, but the CA doesn't know about it. Reset user and client and re-register
-		user.reg = nil
-		client, err = newClient(&user, cfg.ACME.Directory)
-		if err != nil {
-			return nil, err
-		}
+	if !checkRegistration(ctx, user, client, cfg) {
+		return nil, errAccountUnknown
 	}
 
-	if user.reg == nil {
-		err = register(ctx, &user, client, cfg, store)
+	storedType := storage.KeyTypeOf(user.key.Public())
+	if storedType != cfg.ACME.KeyType {
+		err = rollover(ctx, user, client, cfg, store, storedType)
 		if err != nil {
 			return nil, err
 		}
@@ -90,10 +82,90 @@ func setupLego(ctx context.Context, cfg *config.Config, store *storage.Storage, 
 	return client, nil
 }
 
-func newClient(user *legoUser, directory string) (*lego.Client, error) {
+// loadAccount returns the stored ACME account, or nil if there isn't one.
+func loadAccount(cfg *config.Config, store *storage.Storage) *legoUser {
+	accountURI, key, err := store.ReadACME(cfg.ACME.Directory)
+	if err != nil {
+		return nil
+	}
+
+	slog.Info("Loaded ACME account", slog.String("directory", cfg.ACME.Directory), slog.String("User", accountURI))
+
+	return &legoUser{
+		reg: &legoAcme.ExtendedAccount{
+			Location: accountURI,
+		},
+		key: key,
+	}
+}
+
+// registerNew registers and stores a new ACME account, with a key of the configured type.
+func registerNew(ctx context.Context, cfg *config.Config, store *storage.Storage) (*lego.Client, error) {
+	key, err := storage.GenerateKey(cfg.ACME.KeyType)
+	if err != nil {
+		return nil, err
+	}
+
+	user := &legoUser{key: key}
+
+	client, err := newClient(user, cfg.ACME.Directory, nil)
+	if err != nil {
+		return nil, err
+	}
+
+	err = register(ctx, user, client, cfg, store)
+	if err != nil {
+		return nil, err
+	}
+
+	return client, nil
+}
+
+// rollover changes a registered account's key from oldType to a new one of the configured type
+// (RFC 8555 section 7.3.5), keeping the account itself. If the CA refuses, the old key stays in use
+// and rollover is retried on next start.
+func rollover(ctx context.Context, user *legoUser, client *lego.Client, cfg *config.Config, store *storage.Storage, oldType string) error {
+	newKey, err := storage.GenerateKey(cfg.ACME.KeyType)
+	if err != nil {
+		return err
+	}
+
+	err = client.Registration.KeyRollover(ctx, newKey)
+	if err != nil {
+		slog.Error("ACME account key rollover failed, continuing with existing key",
+			slog.String("directory", cfg.ACME.Directory),
+			slog.String("accountURI", user.reg.Location),
+			slog.String("from", oldType),
+			slog.String("to", cfg.ACME.KeyType),
+			slogErr(err))
+
+		return nil
+	}
+
+	// The CA now only accepts the new key, so it must be persisted.
+	user.key = newKey
+	err = store.StoreACME(cfg.ACME.Directory, user.reg.Location, newKey)
+	if err != nil {
+		return fmt.Errorf("storing rolled over ACME account key: %w", err)
+	}
+
+	slog.Info("Rolled over ACME account key",
+		slog.String("directory", cfg.ACME.Directory),
+		slog.String("accountURI", user.reg.Location),
+		slog.String("from", oldType),
+		slog.String("to", cfg.ACME.KeyType))
+
+	return nil
+}
+
+// newClient makes a lego client for user. httpClient may be nil, to use lego's default.
+func newClient(user *legoUser, directory string, httpClient *http.Client) (*lego.Client, error) {
 	legoCfg := lego.NewConfig(user)
 	legoCfg.CADirURL = directory
 	legoCfg.UserAgent = "test-certs-site/1.0"
+	if httpClient != nil {
+		legoCfg.HTTPClient = httpClient
+	}
 
 	return lego.NewClient(legoCfg)
 }
@@ -149,9 +221,7 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 		return err
 	}
 
-	var user legoUser
-
-	client, err := setupLego(ctx, cfg, store, user)
+	client, err := setupLego(ctx, cfg, store)
 	if err != nil {
 		return err
 	}

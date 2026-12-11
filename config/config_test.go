@@ -64,6 +64,8 @@ func TestLoadConfig(t *testing.T) {
 		ACME: config.ACME{
 			Directory:            "https://localhost:14000/dir",
 			TermsOfServiceAgreed: true,
+			// Unset in test.json, so this is the default
+			KeyType: config.KeyTypeMLDSA44,
 		},
 
 		DataDir:          "testdata/data_dir/",
@@ -110,6 +112,7 @@ func TestRoundTrip(t *testing.T) {
 		ACME: config.ACME{
 			Directory:            "https://pebble:14000/dir",
 			TermsOfServiceAgreed: true,
+			KeyType:              config.KeyTypeP384,
 		},
 		DataDir:          "/data",
 		LogDebug:         true,
@@ -153,6 +156,7 @@ func TestInvalidConfig(t *testing.T) {
 		"site 1 duplicate domain: valid.salad",
 		"site 0 unsupported key type: 3des",
 		"site 1 unsupported key type: ",
+		"acme unsupported key type: dsa",
 	} {
 		if !strings.Contains(errStr, expected) {
 			t.Errorf("got error %q, want error containing %q", errStr, expected)

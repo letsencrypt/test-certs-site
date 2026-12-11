@@ -3,11 +3,6 @@ package storage
 
 import (
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/mldsa"
-	"crypto/rand"
-	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -18,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/go-acme/lego/v5/certcrypto"
 
 	"github.com/letsencrypt/test-certs-site/config"
 )
@@ -63,13 +60,13 @@ type account struct {
 	// ACME Account URI
 	AccountURI string
 
-	// P256 Private Key
+	// Private key, PKCS #8 DER. Older accounts stored a SEC 1 EC private key.
 	PrivateKey []byte
 }
 
 // ReadACME returns the stored ACME account for a given ACME server, identified by its directory URL.
 // If an account was previously saved, the account URI and its private key are returned.
-func (s *Storage) ReadACME(directory string) (string, *ecdsa.PrivateKey, error) {
+func (s *Storage) ReadACME(directory string) (string, crypto.Signer, error) {
 	if directory == "" {
 		return "", nil, errors.New("no ACME directory specified")
 	}
@@ -87,7 +84,7 @@ func (s *Storage) ReadACME(directory string) (string, *ecdsa.PrivateKey, error) 
 		return "", nil, fmt.Errorf("reading account json: %w", err)
 	}
 
-	key, err := x509.ParseECPrivateKey(acct.PrivateKey)
+	key, err := parseAccountKey(acct.PrivateKey)
 	if err != nil {
 		return "", nil, fmt.Errorf("parsing account private key: %w", err)
 	}
@@ -95,9 +92,29 @@ func (s *Storage) ReadACME(directory string) (string, *ecdsa.PrivateKey, error) 
 	return acct.AccountURI, key, nil
 }
 
+// parseAccountKey parses a PKCS #8 key, falling back to the SEC 1 EC format older versions stored.
+func parseAccountKey(der []byte) (crypto.Signer, error) {
+	key, pkcs8Err := x509.ParsePKCS8PrivateKey(der)
+	if pkcs8Err == nil {
+		signer, ok := key.(crypto.Signer)
+		if !ok {
+			return nil, fmt.Errorf("unsupported account key type %T", key)
+		}
+
+		return signer, nil
+	}
+
+	ecKey, ecErr := x509.ParseECPrivateKey(der)
+	if ecErr != nil {
+		return nil, errors.Join(pkcs8Err, ecErr)
+	}
+
+	return ecKey, nil
+}
+
 // StoreACME persists an account to disk, for later retrieval with ReadACME.
-func (s *Storage) StoreACME(directory string, accountURI string, key *ecdsa.PrivateKey) error {
-	keyBytes, err := x509.MarshalECPrivateKey(key)
+func (s *Storage) StoreACME(directory string, accountURI string, key crypto.Signer) error {
+	keyBytes, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return err
 	}
@@ -122,39 +139,36 @@ func (s *Storage) StoreACME(directory string, accountURI string, key *ecdsa.Priv
 	return json.NewEncoder(file).Encode(acct)
 }
 
-func generateKey(keyType string) (crypto.Signer, error) {
-	var key crypto.Signer
-	switch keyType {
-	case config.KeyTypeP256:
-		p256Key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			return nil, err
-		}
-		key = p256Key
-	case config.KeyTypeRSA2048:
-		bits := 2048
-		rsaKey, err := rsa.GenerateKey(rand.Reader, bits)
-		if err != nil {
-			return nil, err
-		}
-		key = rsaKey
-	case config.KeyTypeMLDSA44:
-		mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA44())
-		if err != nil {
-			return nil, err
-		}
-		key = mldsaKey
-	default:
+// GenerateKey creates a new private key of the given config key type.
+func GenerateKey(keyType string) (crypto.Signer, error) {
+	legoType, ok := config.LegoKeyTypes()[keyType]
+	if !ok {
 		// Should be unreachable due to config validation
 		return nil, fmt.Errorf("unknown key type: %s", keyType)
 	}
 
-	return key, nil
+	return certcrypto.GeneratePrivateKey(legoType)
+}
+
+// KeyTypeOf returns the config key type of a public key, or "" if it isn't one of config.KeyTypes().
+func KeyTypeOf(pub crypto.PublicKey) string {
+	legoType, err := certcrypto.GetKeyType(pub)
+	if err != nil {
+		return ""
+	}
+
+	for keyType, lt := range config.LegoKeyTypes() {
+		if lt == legoType {
+			return keyType
+		}
+	}
+
+	return ""
 }
 
 // StoreNextKey generates a new "next" key, writing it to disk.
 func (s *Storage) StoreNextKey(domain string, keyType string) (crypto.Signer, error) {
-	key, err := generateKey(keyType)
+	key, err := GenerateKey(keyType)
 	if err != nil {
 		return nil, err
 	}

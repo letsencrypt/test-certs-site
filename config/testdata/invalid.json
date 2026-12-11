@@ -1,4 +1,7 @@
 {
+  "acme": {
+    "keyType": "dsa"
+  },
   "sites": [
     {
       "keyType": "3des",
