@@ -49,7 +49,7 @@
         "valid": "valid-only.mtc.example.org",
         "revoked": "revoked.mtc.example.org"
       },
-      "mtcDisableRevocationAndExpirationSites": true
+      "mtcDisableRevokedAndExpiredSites": true
     }
   ],
   "acme": {
