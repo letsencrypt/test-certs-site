@@ -59,6 +59,15 @@ func TestLoadConfig(t *testing.T) {
 					Revoked: "revoked.mtc.example.org",
 				},
 			},
+			{
+				TrustAnchor: "mtc-anchor.pem",
+				KeyType:     config.KeyTypeMLDSA44,
+				Domains: config.Domains{
+					Valid:   "valid-only.mtc.example.org",
+					Revoked: "revoked.mtc.example.org",
+				},
+				MTCDisableRevokedAndExpiredSites: true,
+			},
 		},
 
 		ACME: config.ACME{

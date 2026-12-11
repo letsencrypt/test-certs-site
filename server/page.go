@@ -47,12 +47,8 @@ func newHandler(cfg *config.Config, registry prometheus.Registerer) (http.Handle
 
 		issuer := issuerName(anchor)
 
-		for domain, state := range map[string]string{
-			site.Domains.Valid:   "valid",
-			site.Domains.Revoked: "revoked",
-			site.Domains.Expired: "expired",
-		} {
-			domains[domain] = info{Issuer: issuer, State: state}
+		for _, d := range site.EnabledDomains() {
+			domains[d.Name] = info{Issuer: issuer, State: string(d.State)}
 		}
 	}
 

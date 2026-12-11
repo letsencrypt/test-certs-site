@@ -173,19 +173,27 @@ func New(ctx context.Context, cfg *config.Config, store *storage.Storage, schedu
 	}
 
 	for _, site := range cfg.Sites {
-		for domain, c := range map[string]checker{
-			site.Domains.Valid: &valid{
-				ari:    client.Certificate,
-				logger: slog.With(slog.String("domain", site.Domains.Valid)),
-			},
-			site.Domains.Revoked: &revoked{
-				http:          crlClient,
-				logger:        slog.With(slog.String("domain", site.Domains.Revoked)),
-				checkInterval: crlCheckInterval,
-				delay:         revokeDelay,
-			},
-			site.Domains.Expired: expired{},
-		} {
+		for _, d := range site.EnabledDomains() {
+			domain := d.Name
+
+			var c checker
+			switch d.State {
+			case config.StateValid:
+				c = &valid{
+					ari:    client.Certificate,
+					logger: slog.With(slog.String("domain", domain)),
+				}
+			case config.StateRevoked:
+				c = &revoked{
+					http:          crlClient,
+					logger:        slog.With(slog.String("domain", domain)),
+					checkInterval: crlCheckInterval,
+					delay:         revokeDelay,
+				}
+			case config.StateExpired:
+				c = expired{}
+			}
+
 			i := issuer{
 				checker: c,
 
