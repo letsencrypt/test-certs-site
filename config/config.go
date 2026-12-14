@@ -162,8 +162,7 @@ type Domain struct {
 	State State
 }
 
-// EnabledDomains returns the domains this site serves: the valid domain, plus
-// the revoked and expired domains unless they are disabled.
+// EnabledDomains returns the domains this site serves.
 func (s Site) EnabledDomains() []Domain {
 	domains := []Domain{{Name: s.Domains.Valid, State: StateValid}}
 
