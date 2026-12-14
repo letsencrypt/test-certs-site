@@ -1,15 +1,8 @@
 package server
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
-	"encoding/pem"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/letsencrypt/boulder/core/reloid"
 	"github.com/letsencrypt/test-certs-site/config"
+	"github.com/letsencrypt/test-certs-site/internal/testcerts"
 )
 
 func TestNewHandler(t *testing.T) {
@@ -35,7 +28,7 @@ func TestNewHandler(t *testing.T) {
 	testCfg := config.Config{
 		Sites: []config.Site{
 			{
-				TrustAnchor: writeTrustAnchor(t, tmp, pkix.Name{CommonName: "used car sales"}),
+				TrustAnchor: testcerts.WriteTrustAnchor(t, filepath.Join(tmp, "trust-anchor.pem"), pkix.Name{CommonName: "used car sales"}),
 				Domains: config.Domains{
 					Valid:   "valid.test",
 					Expired: expiredDomain,
@@ -45,7 +38,7 @@ func TestNewHandler(t *testing.T) {
 		},
 	}
 
-	defaultHandler, err := newHandler(&testCfg, nil)
+	defaultHandler, err := newHandler(&testCfg, loadTrustAnchors(t, &testCfg), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +72,7 @@ func TestNewHandler(t *testing.T) {
 
 	testCfg.TextTemplate = testTextTmpl
 	testCfg.HTMLTemplate = testHTMLTmpl
-	customHandler, err := newHandler(&testCfg, nil)
+	customHandler, err := newHandler(&testCfg, loadTrustAnchors(t, &testCfg), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,24 +159,54 @@ func TestNewHandler(t *testing.T) {
 	}
 }
 
+func TestNewHandlerDisabledRevocationAndExpiration(t *testing.T) {
+	t.Parallel()
+
+	tmp := t.TempDir()
+
+	testCfg := config.Config{
+		Sites: []config.Site{
+			{
+				TrustAnchor: testcerts.WriteTrustAnchor(t, filepath.Join(tmp, "trust-anchor.pem"), testcerts.MTCASubject(t, "44363.47.1.99")),
+				Domains: config.Domains{
+					Valid:   "valid-only.test",
+					Revoked: "revoked.test",
+					Expired: "expired.test",
+				},
+				MTCDisableRevokedAndExpiredSites: true,
+			},
+		},
+	}
+
+	h, err := newHandler(&testCfg, loadTrustAnchors(t, &testCfg), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for domain, wantCode := range map[string]int{
+		"valid-only.test": http.StatusOK,
+		"revoked.test":    http.StatusNotFound,
+		"expired.test":    http.StatusNotFound,
+		"":                http.StatusNotFound,
+	} {
+		request := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?txt", nil)
+		request.TLS = &tls.ConnectionState{ServerName: domain}
+
+		record := httptest.NewRecorder()
+		h.ServeHTTP(record, request)
+
+		if record.Code != wantCode {
+			t.Errorf("domain %q: got %d, want %d", domain, record.Code, wantCode)
+		}
+	}
+}
+
 func TestIssuerName(t *testing.T) {
 	t.Parallel()
 
 	const trustAnchorID = "44363.47.1.99"
 
-	id, err := reloid.FromString(trustAnchorID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// A merkle tree CA is named only by a trust anchor ID: a RELATIVE-OID
-	// (tag 13).
-	mtcSubject := pkix.Name{
-		ExtraNames: []pkix.AttributeTypeAndValue{{
-			Type:  asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 25, 3},
-			Value: asn1.RawValue{Tag: 13, Bytes: id.Bytes()},
-		}},
-	}
+	mtcSubject := testcerts.MTCASubject(t, trustAnchorID)
 
 	for _, tc := range []struct {
 		subject pkix.Name
@@ -193,7 +216,7 @@ func TestIssuerName(t *testing.T) {
 		{mtcSubject, trustAnchorID},
 		{pkix.Name{Organization: []string{"no CN"}}, "O=no CN"},
 	} {
-		anchor := selfSigned(t, tc.subject)
+		anchor := testcerts.SelfSigned(t, tc.subject)
 
 		got := issuerName(anchor)
 		if got != tc.want {
@@ -202,45 +225,14 @@ func TestIssuerName(t *testing.T) {
 	}
 }
 
-// selfSigned returns a self-signed certificate with the given subject.
-func selfSigned(t *testing.T, subject pkix.Name) *x509.Certificate {
+// loadTrustAnchors loads the trust anchors of cfg's sites.
+func loadTrustAnchors(t *testing.T, cfg *config.Config) config.TrustAnchors {
 	t.Helper()
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	anchors, err := config.LoadTrustAnchors(cfg.Sites)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      subject,
-	}
-
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return cert
-}
-
-// writeTrustAnchor writes a self-signed certificate with the given subject
-// into dir, returning its path.
-func writeTrustAnchor(t *testing.T, dir string, subject pkix.Name) string {
-	t.Helper()
-
-	path := filepath.Join(dir, "trust-anchor.pem")
-	block := &pem.Block{Type: "CERTIFICATE", Bytes: selfSigned(t, subject).Raw}
-
-	err := os.WriteFile(path, pem.EncodeToMemory(block), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return path
+	return anchors
 }

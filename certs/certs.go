@@ -44,23 +44,13 @@ func New(cfg *config.Config, store *storage.Storage) (*CertManager, error) {
 
 	// Load "Current" certs for each domain, if they exist
 	for _, site := range cfg.Sites {
-		err := c.LoadCertificate(site.Domains.Valid)
-		if err != nil {
-			slog.Info("No current valid certificate", slog.String("domain", site.Domains.Valid), slog.String("error", err.Error()))
+		for _, d := range site.EnabledDomains() {
+			err := c.LoadCertificate(d.Name)
+			if err != nil {
+				slog.Info("No current certificate", slog.String("domain", d.Name), slog.String("state", string(d.State)), slog.String("error", err.Error()))
+			}
+			c.expired[d.Name] = d.State == config.StateExpired
 		}
-		c.expired[site.Domains.Valid] = false
-
-		err = c.LoadCertificate(site.Domains.Revoked)
-		if err != nil {
-			slog.Info("No current revoked certificate", slog.String("domain", site.Domains.Revoked), slog.String("error", err.Error()))
-		}
-		c.expired[site.Domains.Revoked] = false
-
-		err = c.LoadCertificate(site.Domains.Expired)
-		if err != nil {
-			slog.Info("No current expired certificate", slog.String("domain", site.Domains.Expired), slog.String("error", err.Error()))
-		}
-		c.expired[site.Domains.Expired] = true
 	}
 
 	return c, nil

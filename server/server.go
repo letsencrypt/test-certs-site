@@ -19,11 +19,11 @@ import (
 type GetCertificateFunc func(info *tls.ClientHelloInfo) (*tls.Certificate, error)
 
 // Run the server, until the context is canceled.
-func Run(ctx context.Context, cfg *config.Config, registry prometheus.Registerer, getCert GetCertificateFunc) error {
+func Run(ctx context.Context, cfg *config.Config, trustAnchors config.TrustAnchors, registry prometheus.Registerer, getCert GetCertificateFunc) error {
 	// We want http requests to time out relatively quickly, as this server shouldn't be doing much.
 	const timeout = 5 * time.Second
 
-	handler, err := newHandler(cfg, registry)
+	handler, err := newHandler(cfg, trustAnchors, registry)
 	if err != nil {
 		return err
 	}

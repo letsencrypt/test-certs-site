@@ -47,6 +47,13 @@ func run(args []string) error {
 		logLevel.Set(slog.LevelDebug)
 	}
 
+	// Load trust anchors once, validating them against the configuration
+	// before performing any CA operations.
+	trustAnchors, err := config.LoadTrustAnchors(cfg.Sites)
+	if err != nil {
+		return fmt.Errorf("loading trust anchors: %w", err)
+	}
+
 	store, err := storage.New(cfg.DataDir)
 	if err != nil {
 		return fmt.Errorf("creating storage: %w", err)
@@ -65,12 +72,12 @@ func run(args []string) error {
 
 	schedule := scheduler.New(ctx)
 
-	err = acme.New(ctx, cfg, store, schedule, certManager)
+	err = acme.New(ctx, cfg, trustAnchors, store, schedule, certManager)
 	if err != nil {
 		return err
 	}
 
-	return server.Run(ctx, cfg, registry, certManager.GetCertificate)
+	return server.Run(ctx, cfg, trustAnchors, registry, certManager.GetCertificate)
 }
 
 func main() {

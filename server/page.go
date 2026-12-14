@@ -33,26 +33,17 @@ type handler struct {
 type info struct {
 	// Issuer is a human-readable name for the site's trust anchor.
 	Issuer string
-	State  string
+	State  config.State
 }
 
-func newHandler(cfg *config.Config, registry prometheus.Registerer) (http.HandlerFunc, error) {
+func newHandler(cfg *config.Config, trustAnchors config.TrustAnchors, registry prometheus.Registerer) (http.HandlerFunc, error) {
 	domains := make(map[string]info)
 
 	for _, site := range cfg.Sites {
-		anchor, err := site.LoadTrustAnchor()
-		if err != nil {
-			return nil, err
-		}
+		issuer := issuerName(trustAnchors[site.TrustAnchor])
 
-		issuer := issuerName(anchor)
-
-		for domain, state := range map[string]string{
-			site.Domains.Valid:   "valid",
-			site.Domains.Revoked: "revoked",
-			site.Domains.Expired: "expired",
-		} {
-			domains[domain] = info{Issuer: issuer, State: state}
+		for _, d := range site.EnabledDomains() {
+			domains[d.Name] = info{Issuer: issuer, State: d.State}
 		}
 	}
 

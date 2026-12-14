@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/letsencrypt/boulder/trees/mtx509"
 )
 
 const (
@@ -56,12 +58,12 @@ func validate(cfg *Config) error {
 			errs = append(errs, fmt.Errorf("site %d unsupported key type: %s", i, site.KeyType))
 		}
 
-		for _, d := range []string{site.Domains.Valid, site.Domains.Revoked, site.Domains.Expired} {
-			_, seen := domains[d]
+		for _, d := range site.EnabledDomains() {
+			_, seen := domains[d.Name]
 			if seen {
-				errs = append(errs, fmt.Errorf("site %d duplicate domain: %s", i, d))
+				errs = append(errs, fmt.Errorf("site %d duplicate domain: %s", i, d.Name))
 			}
-			domains[d] = struct{}{}
+			domains[d.Name] = struct{}{}
 		}
 
 		if site.TrustAnchor == "" {
@@ -131,26 +133,126 @@ type Site struct {
 
 	// Domain names to use.
 	Domains Domains
+
+	// MTCDisableRevokedAndExpiredSites disables the revoked and expired
+	// sites for this site.
+	//
+	// This MUST NOT be used for any site except a site serving a Merkle Tree
+	// Certificate.
+	MTCDisableRevokedAndExpiredSites bool
 }
 
-// LoadTrustAnchor reads and parses the certificate at TrustAnchor.
-func (s Site) LoadTrustAnchor() (*x509.Certificate, error) {
-	contents, err := os.ReadFile(s.TrustAnchor)
+// State is the kind of certificate a domain serves.
+type State string
+
+const (
+	// StateValid domains serve a valid certificate.
+	StateValid State = "valid"
+
+	// StateRevoked domains serve a revoked certificate.
+	StateRevoked State = "revoked"
+
+	// StateExpired domains serve an expired certificate.
+	StateExpired State = "expired"
+)
+
+// Domain is a single domain served by a site, with the kind of certificate it serves.
+type Domain struct {
+	Name  string
+	State State
+}
+
+// EnabledDomains returns the domains this site serves.
+func (s Site) EnabledDomains() []Domain {
+	domains := []Domain{{Name: s.Domains.Valid, State: StateValid}}
+
+	if !s.MTCDisableRevokedAndExpiredSites {
+		domains = append(domains,
+			Domain{Name: s.Domains.Revoked, State: StateRevoked},
+			Domain{Name: s.Domains.Expired, State: StateExpired},
+		)
+	}
+
+	return domains
+}
+
+// TrustAnchors maps a trust anchor's path to its parsed certificate.
+type TrustAnchors map[string]*x509.Certificate
+
+// LoadTrustAnchors opens and parses trust anchor certificates.
+func LoadTrustAnchors(sites []Site) (TrustAnchors, error) {
+	anchors := make(TrustAnchors, len(sites))
+
+	var errs []error
+	for _, site := range sites {
+		if _, ok := anchors[site.TrustAnchor]; ok {
+			continue
+		}
+
+		anchor, err := loadTrustAnchor(site.TrustAnchor)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		anchors[site.TrustAnchor] = anchor
+	}
+
+	// Check every site, including those sharing a trust anchor.
+	for _, site := range sites {
+		anchor, ok := anchors[site.TrustAnchor]
+		if !ok {
+			continue
+		}
+
+		err := site.checkTrustAnchor(anchor)
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	err := errors.Join(errs...)
+	if err != nil {
+		return nil, err
+	}
+
+	return anchors, nil
+}
+
+// loadTrustAnchor reads and parses the PEM certificate at path.
+func loadTrustAnchor(path string) (*x509.Certificate, error) {
+	contents, err := os.ReadFile(path) //nolint:gosec // Reading arbitrary trust anchor file is expected
 	if err != nil {
 		return nil, fmt.Errorf("reading trust anchor: %w", err)
 	}
 
 	block, _ := pem.Decode(contents)
 	if block == nil || block.Type != "CERTIFICATE" {
-		return nil, fmt.Errorf("trust anchor %s: no PEM certificate found", s.TrustAnchor)
+		return nil, fmt.Errorf("trust anchor %s: no PEM certificate found", path)
 	}
 
 	anchor, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("parsing trust anchor %s: %w", s.TrustAnchor, err)
+		return nil, fmt.Errorf("parsing trust anchor %s: %w", path, err)
 	}
 
 	return anchor, nil
+}
+
+// checkTrustAnchor checks that the site's settings are compatible with anchor.
+func (s Site) checkTrustAnchor(anchor *x509.Certificate) error {
+	// Ensure that we're not trying to disable the revoked/expired sites on a
+	// non-MTC trust anchor.
+	if s.MTCDisableRevokedAndExpiredSites {
+		_, err := mtx509.MTCAID(anchor.Subject)
+		if err != nil {
+			return fmt.Errorf("site %s: MTCDisableRevokedAndExpiredSites set, but trust anchor %s is not a merkle tree CA: %w",
+				s.Domains.Valid, s.TrustAnchor, err)
+		}
+	}
+
+	return nil
 }
 
 // Domains that this demo site will serve.
