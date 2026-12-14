@@ -1,29 +1,21 @@
 package config_test
 
 import (
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/asn1"
-	"encoding/pem"
-	"math/big"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/letsencrypt/boulder/core/reloid"
 	"github.com/letsencrypt/test-certs-site/config"
+	"github.com/letsencrypt/test-certs-site/internal/testcerts"
 )
 
 func TestLoadTrustAnchors(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	webPKI := writeTrustAnchor(t, filepath.Join(dir, "webpki.pem"), pkix.Name{CommonName: "Root YE"})
-	mtca := writeTrustAnchor(t, filepath.Join(dir, "mtca.pem"), mtcaSubject(t, "44363.47.1.99"))
+	webPKI := testcerts.WriteTrustAnchor(t, filepath.Join(dir, "webpki.pem"), pkix.Name{CommonName: "Root YE"})
+	mtca := testcerts.WriteTrustAnchor(t, filepath.Join(dir, "mtca.pem"), testcerts.MTCASubject(t, "44363.47.1.99"))
 
 	for _, tc := range []struct {
 		name    string
@@ -84,51 +76,4 @@ func TestLoadTrustAnchors(t *testing.T) {
 			}
 		})
 	}
-}
-
-// mtcaSubject returns the subject of a merkle tree CA with the given trust
-// anchor ID. A merkle tree CA is named only by a trust anchor ID: a
-// RELATIVE-OID (tag 13).
-func mtcaSubject(t *testing.T, trustAnchorID string) pkix.Name {
-	t.Helper()
-
-	id, err := reloid.FromString(trustAnchorID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return pkix.Name{
-		ExtraNames: []pkix.AttributeTypeAndValue{{
-			Type:  asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 25, 3},
-			Value: asn1.RawValue{Tag: 13, Bytes: id.Bytes()},
-		}},
-	}
-}
-
-// writeTrustAnchor writes a self-signed certificate with the given subject to
-// path, returning path.
-func writeTrustAnchor(t *testing.T, path string, subject pkix.Name) string {
-	t.Helper()
-
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(1),
-		Subject:      subject,
-	}
-
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	return path
 }

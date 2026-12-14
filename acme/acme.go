@@ -167,19 +167,17 @@ func New(ctx context.Context, cfg *config.Config, trustAnchors config.TrustAncho
 
 	for _, site := range cfg.Sites {
 		for _, d := range site.EnabledDomains() {
-			domain := d.Name
-
 			var c checker
 			switch d.State {
 			case config.StateValid:
 				c = &valid{
 					ari:    client.Certificate,
-					logger: slog.With(slog.String("domain", domain)),
+					logger: slog.With(slog.String("domain", d.Name)),
 				}
 			case config.StateRevoked:
 				c = &revoked{
 					http:          crlClient,
-					logger:        slog.With(slog.String("domain", domain)),
+					logger:        slog.With(slog.String("domain", d.Name)),
 					checkInterval: crlCheckInterval,
 					delay:         revokeDelay,
 				}
@@ -190,13 +188,13 @@ func New(ctx context.Context, cfg *config.Config, trustAnchors config.TrustAncho
 			i := issuer{
 				checker: c,
 
-				domain:      domain,
+				domain:      d.Name,
 				keyType:     site.KeyType,
 				profile:     site.Profile,
 				trustAnchor: trustAnchors[site.TrustAnchor],
 
 				client:   client,
-				logger:   slog.With(slog.String("domain", domain)),
+				logger:   slog.With(slog.String("domain", d.Name)),
 				manager:  manager,
 				schedule: schedule,
 				store:    store,

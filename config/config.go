@@ -180,23 +180,31 @@ func (s Site) EnabledDomains() []Domain {
 // TrustAnchors maps a trust anchor's path to its parsed certificate.
 type TrustAnchors map[string]*x509.Certificate
 
+// LoadTrustAnchors opens and parses trust anchor certificates.
 func LoadTrustAnchors(sites []Site) (TrustAnchors, error) {
 	anchors := make(TrustAnchors, len(sites))
 
 	var errs []error
 	for _, site := range sites {
+		if _, ok := anchors[site.TrustAnchor]; ok {
+			continue
+		}
+
+		anchor, err := loadTrustAnchor(site.TrustAnchor)
+		if err != nil {
+			errs = append(errs, err)
+
+			continue
+		}
+
+		anchors[site.TrustAnchor] = anchor
+	}
+
+	// Check every site, including those sharing a trust anchor.
+	for _, site := range sites {
 		anchor, ok := anchors[site.TrustAnchor]
 		if !ok {
-			var err error
-
-			anchor, err = loadTrustAnchor(site.TrustAnchor)
-			if err != nil {
-				errs = append(errs, err)
-
-				continue
-			}
-
-			anchors[site.TrustAnchor] = anchor
+			continue
 		}
 
 		err := site.checkTrustAnchor(anchor)
