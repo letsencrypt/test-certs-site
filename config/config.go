@@ -148,7 +148,8 @@ type Site struct {
 	// PKI, this is the X.509 representation of the MTCA.
 	TrustAnchor string
 
-	// KeyType to use for this site. One of KeyTypes(), eg "p256" or "rsa2048".
+	// KeyType to use for this site's certificate. One of KeyTypes(), eg "p256" or
+	// "rsa2048".
 	KeyType string
 
 	// Profile selects the ACME profile to use for this certificate.
