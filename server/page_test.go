@@ -45,7 +45,7 @@ func TestNewHandler(t *testing.T) {
 		},
 	}
 
-	defaultHandler, err := newHandler(&testCfg, nil)
+	defaultHandler, err := newHandler(&testCfg, loadTrustAnchors(t, &testCfg), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestNewHandler(t *testing.T) {
 
 	testCfg.TextTemplate = testTextTmpl
 	testCfg.HTMLTemplate = testHTMLTmpl
-	customHandler, err := newHandler(&testCfg, nil)
+	customHandler, err := newHandler(&testCfg, loadTrustAnchors(t, &testCfg), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func TestNewHandlerDisabledRevocationAndExpiration(t *testing.T) {
 	testCfg := config.Config{
 		Sites: []config.Site{
 			{
-				TrustAnchor: writeTrustAnchor(t, tmp, pkix.Name{CommonName: "valid only"}),
+				TrustAnchor: writeTrustAnchor(t, tmp, mtcaSubject(t, "44363.47.1.99")),
 				Domains: config.Domains{
 					Valid:   "valid-only.test",
 					Revoked: "revoked.test",
@@ -185,7 +185,7 @@ func TestNewHandlerDisabledRevocationAndExpiration(t *testing.T) {
 		},
 	}
 
-	h, err := newHandler(&testCfg, nil)
+	h, err := newHandler(&testCfg, loadTrustAnchors(t, &testCfg), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,19 +213,7 @@ func TestIssuerName(t *testing.T) {
 
 	const trustAnchorID = "44363.47.1.99"
 
-	id, err := reloid.FromString(trustAnchorID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// A merkle tree CA is named only by a trust anchor ID: a RELATIVE-OID
-	// (tag 13).
-	mtcSubject := pkix.Name{
-		ExtraNames: []pkix.AttributeTypeAndValue{{
-			Type:  asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 25, 3},
-			Value: asn1.RawValue{Tag: 13, Bytes: id.Bytes()},
-		}},
-	}
+	mtcSubject := mtcaSubject(t, trustAnchorID)
 
 	for _, tc := range []struct {
 		subject pkix.Name
@@ -242,6 +230,37 @@ func TestIssuerName(t *testing.T) {
 			t.Errorf("issuerName(%q) = %q, want %q", anchor.Subject, got, tc.want)
 		}
 	}
+}
+
+// mtcaSubject returns the subject of a merkle tree CA with the given trust
+// anchor ID. A merkle tree CA is named only by a trust anchor ID: a
+// RELATIVE-OID (tag 13).
+func mtcaSubject(t *testing.T, trustAnchorID string) pkix.Name {
+	t.Helper()
+
+	id, err := reloid.FromString(trustAnchorID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return pkix.Name{
+		ExtraNames: []pkix.AttributeTypeAndValue{{
+			Type:  asn1.ObjectIdentifier{1, 3, 6, 1, 5, 5, 7, 25, 3},
+			Value: asn1.RawValue{Tag: 13, Bytes: id.Bytes()},
+		}},
+	}
+}
+
+// loadTrustAnchors loads the trust anchors of cfg's sites.
+func loadTrustAnchors(t *testing.T, cfg *config.Config) config.TrustAnchors {
+	t.Helper()
+
+	anchors, err := config.LoadTrustAnchors(cfg.Sites)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return anchors
 }
 
 // selfSigned returns a self-signed certificate with the given subject.

@@ -36,16 +36,11 @@ type info struct {
 	State  string
 }
 
-func newHandler(cfg *config.Config, registry prometheus.Registerer) (http.HandlerFunc, error) {
+func newHandler(cfg *config.Config, trustAnchors config.TrustAnchors, registry prometheus.Registerer) (http.HandlerFunc, error) {
 	domains := make(map[string]info)
 
 	for _, site := range cfg.Sites {
-		anchor, err := site.LoadTrustAnchor()
-		if err != nil {
-			return nil, err
-		}
-
-		issuer := issuerName(anchor)
+		issuer := issuerName(trustAnchors[site.TrustAnchor])
 
 		for _, d := range site.EnabledDomains() {
 			domains[d.Name] = info{Issuer: issuer, State: string(d.State)}

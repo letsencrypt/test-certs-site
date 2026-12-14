@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/letsencrypt/boulder/trees/mtx509"
 )
 
 const (
@@ -175,24 +177,75 @@ func (s Site) EnabledDomains() []Domain {
 	return domains
 }
 
-// LoadTrustAnchor reads and parses the certificate at TrustAnchor.
-func (s Site) LoadTrustAnchor() (*x509.Certificate, error) {
-	contents, err := os.ReadFile(s.TrustAnchor)
+// TrustAnchors maps a trust anchor's path to its parsed certificate.
+type TrustAnchors map[string]*x509.Certificate
+
+func LoadTrustAnchors(sites []Site) (TrustAnchors, error) {
+	anchors := make(TrustAnchors, len(sites))
+
+	var errs []error
+	for _, site := range sites {
+		anchor, ok := anchors[site.TrustAnchor]
+		if !ok {
+			var err error
+
+			anchor, err = loadTrustAnchor(site.TrustAnchor)
+			if err != nil {
+				errs = append(errs, err)
+
+				continue
+			}
+
+			anchors[site.TrustAnchor] = anchor
+		}
+
+		err := site.checkTrustAnchor(anchor)
+		if err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	err := errors.Join(errs...)
+	if err != nil {
+		return nil, err
+	}
+
+	return anchors, nil
+}
+
+// loadTrustAnchor reads and parses the PEM certificate at path.
+func loadTrustAnchor(path string) (*x509.Certificate, error) {
+	contents, err := os.ReadFile(path) //nolint:gosec // Reading arbitrary trust anchor file is expected
 	if err != nil {
 		return nil, fmt.Errorf("reading trust anchor: %w", err)
 	}
 
 	block, _ := pem.Decode(contents)
 	if block == nil || block.Type != "CERTIFICATE" {
-		return nil, fmt.Errorf("trust anchor %s: no PEM certificate found", s.TrustAnchor)
+		return nil, fmt.Errorf("trust anchor %s: no PEM certificate found", path)
 	}
 
 	anchor, err := x509.ParseCertificate(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("parsing trust anchor %s: %w", s.TrustAnchor, err)
+		return nil, fmt.Errorf("parsing trust anchor %s: %w", path, err)
 	}
 
 	return anchor, nil
+}
+
+// checkTrustAnchor checks that the site's settings are compatible with anchor.
+func (s Site) checkTrustAnchor(anchor *x509.Certificate) error {
+	// Ensure that we're not trying to disable the revoked/expired sites on a
+	// non-MTC trust anchor.
+	if s.MTCDisableRevokedAndExpiredSites {
+		_, err := mtx509.MTCAID(anchor.Subject)
+		if err != nil {
+			return fmt.Errorf("site %s: MTCDisableRevokedAndExpiredSites set, but trust anchor %s is not a merkle tree CA: %w",
+				s.Domains.Valid, s.TrustAnchor, err)
+		}
+	}
+
+	return nil
 }
 
 // Domains that this demo site will serve.
