@@ -25,12 +25,8 @@ func TestStorage(t *testing.T) {
 
 	const domain = "interesting.salad"
 
-	keyTypes := []string{config.KeyTypeP256, config.KeyTypeRSA2048, config.KeyTypeMLDSA44}
-
-	// Go through the lifecycle 3 times
-	for i := range 3 {
-		// Alternate key types to test each
-		keyType := keyTypes[i%len(keyTypes)]
+	// Go through the lifecycle once per key type, reusing the same domain
+	for _, keyType := range config.KeyTypes() {
 		key, err := storage.StoreNextKey(domain, keyType)
 		if err != nil {
 			t.Fatal(err)
@@ -103,12 +99,21 @@ func TestAccountStorage(t *testing.T) {
 		t.Fatalf("Expected os.ErrNotExist, got %v", err)
 	}
 
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	// Same directory each time, so each store overwrites the last
+	for _, keyType := range config.KeyTypes() {
+		testAccountRoundTrip(t, storage, dir, keyType)
+	}
+}
+
+func testAccountRoundTrip(t *testing.T, storage *Storage, dir, keyType string) {
+	t.Helper()
+
+	key, err := GenerateKey(keyType)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	uri := "https://acme-v100.api.banana/account/tomato"
+	uri := "https://acme-v100.api.banana/account/" + keyType
 	err = storage.StoreACME(dir, uri, key)
 	if err != nil {
 		t.Fatal(err)
@@ -123,7 +128,37 @@ func TestAccountStorage(t *testing.T) {
 		t.Fatalf("Expected %s URI, got %s", uri, acct)
 	}
 
+	if got := KeyTypeOf(signer.Public()); got != keyType {
+		t.Fatalf("KeyTypeOf: got %q, want %q", got, keyType)
+	}
+
+	// Every supported key type's public key has an Equal method
+	pub, ok := signer.Public().(interface{ Equal(x crypto.PublicKey) bool })
+	if !ok || !pub.Equal(key.Public()) {
+		t.Fatalf("%s: reloaded key does not match", keyType)
+	}
+}
+
+// TestParseLegacyAccountKey checks account keys stored as SEC 1 EC keys, by older versions, still parse.
+func TestParseLegacyAccountKey(t *testing.T) {
+	t.Parallel()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	signer, err := parseAccountKey(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	if !key.PublicKey.Equal(signer.Public()) {
-		t.Fatalf("Reloaded key does not match")
+		t.Fatalf("Parsed key does not match")
 	}
 }
