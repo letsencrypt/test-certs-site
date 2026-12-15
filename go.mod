@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/go-acme/lego/v5 v5.10.1
-	github.com/letsencrypt/boulder v0.20261201.0
+	github.com/letsencrypt/boulder v0.20261207.0
 	github.com/prometheus/client_golang v1.25.0
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20260323153451-8400f4a93807
 )
